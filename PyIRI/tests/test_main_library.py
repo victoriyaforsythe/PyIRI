@@ -601,3 +601,262 @@ def test_F107_IG12_chain_consistency():
     ig12_manual = main.R12_2_IG12(r12, version=2)
     ig12_direct = main.F107_2_IG12(f107, version=2)
     assert ig12_manual == ig12_direct
+
+
+def test_solar_index_conversions_accept_lists():
+    """Test solar index conversion functions with Python lists and 2-D inputs.
+
+    Checks that list and nested-list inputs match numpy array outputs for all
+    R12, IG12, and F10.7 conversion routines.
+    """
+    vals = [80.0, 120.0, 160.0]
+    vals_2d = [[80.0, 120.0], [100.0, 160.0]]
+
+    np.testing.assert_allclose(main.F107_2_R12(vals),
+                               main.F107_2_R12(np.array(vals)))
+    np.testing.assert_allclose(main.F107_2_IG12(vals_2d),
+                               main.F107_2_IG12(np.array(vals_2d)))
+    np.testing.assert_allclose(main.R12_2_F107([10.0, 50.0]),
+                               main.R12_2_F107(np.array([10.0, 50.0])))
+    np.testing.assert_allclose(main.IG12_2_F107([0.0, 100.0]),
+                               main.IG12_2_F107(np.array([0.0, 100.0])))
+
+
+@pytest.mark.parametrize("solidx", ['IG12', 'R12', 'F107'])
+def test_solar_interpolate_vectorized_1d_and_2d(solidx):
+    """Test solar_interpolate with 1-D and 2-D F10.7 arrays.
+
+    Checks that broadcasting 1-D (N_T,) and 2-D (N_T, N_F) F10.7 arrays
+    produces the exact same results as per-UT scalar calls, including for a
+    single UT with multiple F10.7 values.
+
+    Parameters
+    ----------
+    solidx : str
+        Solar index name, IG12, R12, or F107.
+    """
+    F_min = np.array([[1.0, 2.0, 3.0],
+                      [4.0, 5.0, 6.0],
+                      [7.0, 8.0, 9.0]])
+    F_max = F_min + 10.0
+
+    # 1-D F107 matching N_T = 3
+    f107_1d = [80.0, 120.0, 160.0]
+    res_1d = main.solar_interpolate(F_min, F_max, f107_1d, solidx=solidx)
+    assert res_1d.shape == (3, 3)
+    for i, val in enumerate(f107_1d):
+        expected = main.solar_interpolate(F_min[i], F_max[i], val,
+                                          solidx=solidx)
+        np.testing.assert_allclose(res_1d[i], expected, rtol=1e-12, atol=1e-12)
+
+    # 2-D F107 of shape (N_T=3, N_F=2)
+    f107_2d = np.array([[80.0, 150.0],
+                        [100.0, 170.0],
+                        [120.0, 190.0]])
+    res_2d = main.solar_interpolate(F_min, F_max, f107_2d, solidx=solidx)
+    assert res_2d.shape == (3, 3, 2)
+    for j in range(f107_2d.shape[1]):
+        expected = main.solar_interpolate(F_min, F_max, f107_2d[:, j],
+                                          solidx=solidx)
+        np.testing.assert_allclose(res_2d[..., j], expected,
+                                   rtol=1e-12, atol=1e-12)
+
+    # Single UT with multiple F10.7 values: shape (1, 3)
+    f107_single_ut = [[75.0, 125.0, 175.0]]
+    res_single = main.solar_interpolate(F_min[:1], F_max[:1], f107_single_ut,
+                                        solidx=solidx)
+    assert res_single.shape == (1, 3, 3)
+    for j, val in enumerate(f107_single_ut[0]):
+        expected = main.solar_interpolate(F_min[:1], F_max[:1], val,
+                                          solidx=solidx)
+        np.testing.assert_allclose(res_single[..., j], expected,
+                                   rtol=1e-12, atol=1e-12)
+
+    # 0-D numpy scalar array behaves like a scalar
+    res_0d = main.solar_interpolate(F_min, F_max, np.array(120.0),
+                                    solidx=solidx)
+    res_scalar = main.solar_interpolate(F_min, F_max, 120.0, solidx=solidx)
+    np.testing.assert_allclose(res_0d, res_scalar, rtol=1e-12, atol=1e-12)
+
+
+def test_solar_interpolate_f107_length_mismatch_raises():
+    """Test solar_interpolate raises ValueError on UT/F10.7 length mismatch.
+
+    Checks that non-scalar F10.7 arrays whose first dimension does not equal
+    the UT dimension raise a clear ValueError.
+    """
+    F_min = np.ones((3, 4))
+    F_max = np.full((3, 4), 2.0)
+
+    with pytest.raises(ValueError, match="first dimension of F107"):
+        main.solar_interpolate(F_min, F_max, [80.0, 120.0])
+
+    with pytest.raises(ValueError, match="first dimension of F107"):
+        main.solar_interpolate(F_min, F_max, [[80.0, 100.0], [120.0, 140.0]])
+
+
+def test_solar_interpolation_of_dictionary_vectorized():
+    """Test dictionary solar interpolation helpers with 1-D and 2-D F10.7.
+
+    Checks solar_interpolation_of_dictionary and
+    solar_interpolation_of_dictionary_F2 against per-UT scalar results.
+    """
+    F = {
+        'fo': np.array([[[2.0, 6.0], [3.0, 7.0]],
+                        [[4.0, 8.0], [5.0, 9.0]]]),
+        'hm': np.array([[[250.0, 350.0], [260.0, 360.0]],
+                        [[270.0, 370.0], [280.0, 380.0]]]),
+        'M3000': np.array([[[2.8, 3.2], [2.9, 3.3]],
+                           [[3.0, 3.4], [3.1, 3.5]]]),
+    }
+    f107_1d = np.array([90.0, 150.0])
+    f107_2d = np.array([[90.0, 130.0], [150.0, 180.0]])
+
+    res_dict = main.solar_interpolation_of_dictionary(F, f107_1d)
+    for key in F:
+        assert res_dict[key].shape == (2, 2)
+        for i, val in enumerate(f107_1d):
+            ref = main.solar_interpolation_of_dictionary(F, val)
+            np.testing.assert_allclose(res_dict[key][i], ref[key][i],
+                                       rtol=1e-12, atol=1e-12)
+
+    for model in ('SHU2015', 'AMTB2013'):
+        res_f2 = main.solar_interpolation_of_dictionary_F2(F, f107_2d, model)
+        for key in F:
+            assert res_f2[key].shape == (2, 2, 2)
+            for j in range(2):
+                ref = main.solar_interpolation_of_dictionary_F2(
+                    F, f107_2d[:, j], model)
+                np.testing.assert_allclose(res_f2[key][..., j], ref[key],
+                                           rtol=1e-12, atol=1e-12)
+
+
+def test_foE_vectorized_f107():
+    """Test foE with 1-D and 2-D F10.7 arrays.
+
+    Checks that foE broadcasts 1-D (N_T,) and 2-D (N_T, N_F) F10.7 inputs for
+    both 1-D (N_G,) and 2-D (N_T, N_G) latitude arrays.
+    """
+    solzen_eff = np.array([[20.0, 45.0, 70.0],
+                           [30.0, 55.0, 80.0]])
+    alat_1d = np.array([-30.0, 0.0, 45.0])
+    alat_2d = np.array([[-30.0, 0.0, 45.0],
+                        [-25.0, 5.0, 50.0]])
+    f107_1d = np.array([85.0, 165.0])
+    f107_2d = np.array([[85.0, 130.0], [165.0, 200.0]])
+
+    for alat in (alat_1d, alat_2d):
+        out_1d = main.foE(6, solzen_eff, alat, f107_1d)
+        assert out_1d.shape == (2, 3)
+        for i, val in enumerate(f107_1d):
+            alat_i = alat[i] if alat.ndim == 2 else alat
+            expected = main.foE(6, solzen_eff[i], alat_i, val)
+            np.testing.assert_allclose(out_1d[i], expected,
+                                       rtol=1e-12, atol=1e-12)
+
+        out_2d = main.foE(6, solzen_eff, alat, f107_2d)
+        assert out_2d.shape == (2, 3, 2)
+        for j in range(2):
+            expected = main.foE(6, solzen_eff, alat, f107_2d[:, j])
+            np.testing.assert_allclose(out_2d[..., j], expected,
+                                       rtol=1e-12, atol=1e-12)
+
+    with pytest.raises(ValueError, match="first dimension of F107"):
+        main.foE(6, solzen_eff, alat_1d, [85.0, 120.0, 165.0])
+
+
+def test_IRI_density_1day_vectorized_f107():
+    """Test main_library.IRI_density_1day with 1-D and 2-D F10.7 arrays.
+
+    Checks exact numerical agreement between vectorized F10.7 calls (1-D,
+    2-D with N_G == N_F, and single-UT multi-F10.7) and scalar F10.7 calls,
+    as well as edp_to_vtec compatibility and mismatch validation.
+    """
+    year, mth, day = 2024, 6, 21
+    aUT = np.array([6.0, 12.0, 18.0])
+    alon = np.array([0.0, 40.0])
+    alat = np.array([10.0, 35.0])
+    aalt = np.linspace(100.0, 500.0, 5)
+    f107_1d = np.array([80.0, 125.0, 170.0])
+
+    F2, F1, E, Es, sun, mag, EDP = main.IRI_density_1day(
+        year, mth, day, aUT, alon, alat, aalt, f107_1d, PyIRI.coeff_dir)
+
+    assert EDP.shape == (3, 5, 2)
+    assert F2['fo'].shape == (3, 2)
+
+    for i, val in enumerate(f107_1d):
+        s_F2, s_F1, s_E, s_Es, _, _, s_EDP = main.IRI_density_1day(
+            year, mth, day, aUT, alon, alat, aalt, val, PyIRI.coeff_dir)
+        for d_vec, d_ref in ((F2, s_F2), (F1, s_F1), (E, s_E), (Es, s_Es)):
+            for key in d_vec:
+                np.testing.assert_allclose(d_vec[key][i], d_ref[key][i],
+                                           rtol=1e-12, atol=1e-12,
+                                           equal_nan=True)
+        np.testing.assert_allclose(EDP[i], s_EDP[i], rtol=1e-12, atol=1e-12)
+
+    # 2-D F107 with N_G == N_F == 2
+    f107_2d = np.array([[80.0, 140.0],
+                        [125.0, 160.0],
+                        [170.0, 95.0]])
+    F2_2d, F1_2d, E_2d, Es_2d, _, _, EDP_2d = main.IRI_density_1day(
+        year, mth, day, aUT, alon, alat, aalt, f107_2d, PyIRI.coeff_dir)
+
+    assert F2_2d['fo'].shape == (3, 2, 2)
+    assert EDP_2d.shape == (3, 5, 2, 2)
+    vtec_2d = main.edp_to_vtec(EDP_2d, aalt)
+    assert vtec_2d.shape == (3, 2, 2)
+
+    for j in range(2):
+        r_F2, r_F1, r_E, r_Es, _, _, r_EDP = main.IRI_density_1day(
+            year, mth, day, aUT, alon, alat, aalt, f107_2d[:, j],
+            PyIRI.coeff_dir)
+        for d_vec, d_ref in ((F2_2d, r_F2), (F1_2d, r_F1),
+                             (E_2d, r_E), (Es_2d, r_Es)):
+            for key in d_vec:
+                np.testing.assert_allclose(d_vec[key][..., j], d_ref[key],
+                                           rtol=1e-12, atol=1e-12,
+                                           equal_nan=True)
+        np.testing.assert_allclose(EDP_2d[..., j], r_EDP,
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(vtec_2d[..., j],
+                                   main.edp_to_vtec(r_EDP, aalt),
+                                   rtol=1e-12, atol=1e-12)
+
+    # Single UT with multiple F10.7 values
+    f107_single = np.array([[75.0, 125.0, 175.0]])
+    F2_s, _, _, _, _, _, EDP_s = main.IRI_density_1day(
+        year, mth, day, np.array([12.0]), alon, alat, aalt, f107_single,
+        PyIRI.coeff_dir)
+    assert F2_s['fo'].shape == (1, 2, 3)
+    assert EDP_s.shape == (1, 5, 2, 3)
+
+    # Mismatched length raises ValueError
+    with pytest.raises(ValueError, match="first dimension of F107"):
+        main.IRI_density_1day(
+            year, mth, day, aUT, alon, alat, aalt, [80.0, 120.0],
+            PyIRI.coeff_dir)
+
+
+def test_run_iri_reg_grid_vectorized_f107():
+    """Test main_library.run_iri_reg_grid with an array of F10.7 values.
+
+    Checks that passing a 1-D F10.7 array matching the regular UT grid works
+    and matches scalar calls.
+    """
+    f107_arr = np.array([90.0, 150.0])
+    out = main.run_iri_reg_grid(
+        2024, 6, 21, f107_arr, hr_res=12, lat_res=90, lon_res=180,
+        alt_res=200, alt_min=100, alt_max=500)
+    f2, edp = out[6], out[12]
+    assert f2['fo'].shape[0] == 2
+    assert edp.shape[0] == 2
+
+    for i, val in enumerate(f107_arr):
+        ref = main.run_iri_reg_grid(
+            2024, 6, 21, val, hr_res=12, lat_res=90, lon_res=180,
+            alt_res=200, alt_min=100, alt_max=500)
+        np.testing.assert_allclose(f2['fo'][i], ref[6]['fo'][i],
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(edp[i], ref[12][i],
+                                   rtol=1e-12, atol=1e-12)

@@ -272,8 +272,10 @@ def IRI_density_1day(year, mth, day, aUT, alon, alat, aalt, F107, coeff_dir,
         of any size [N_G].
     aalt : array-like
         Array of altitudes in km. Must be Numpy array of any size [N_V].
-    F107 : float
-        User provided F10.7 solar flux index in SFU.
+    F107 : int, float, or array-like
+        User provided F10.7 solar flux index in SFU. May be a scalar (applied
+        to all UT steps), a 1-D array of shape [N_T], or an N-D array whose
+        first dimension matches N_T (shape [N_T, ...]).
     coeff_dir : str
         Place where coefficients are located.
     ccir_or_ursi : int
@@ -495,26 +497,30 @@ def reconstruct_density_from_parameters_1level(F2, F1, E, alt):
     Space Weather.
 
     """
+    alt = main.to_numpy_array(alt)
     s = F2['Nm'].shape
 
     N_T = s[0]
-    N_G = s[1]
+    tail_shape = s[1:]
+    N_G = int(np.prod(tail_shape))
 
     x = np.full((11, N_T, N_G), np.nan)
 
-    x[0, :, :] = F2['Nm'][:, :]
-    x[1, :, :] = F1['Nm'][:, :]
-    x[2, :, :] = E['Nm'][:, :]
-    x[3, :, :] = F2['hm'][:, :]
-    x[4, :, :] = F1['hm'][:, :]
-    x[5, :, :] = E['hm'][:, :]
-    x[6, :, :] = F2['B_bot'][:, :]
-    x[7, :, :] = F2['B_top'][:, :]
-    x[8, :, :] = F1['B_bot'][:, :]
-    x[9, :, :] = E['B_bot'][:, :]
-    x[10, :, :] = E['B_top'][:, :]
+    x[0, :, :] = F2['Nm'].reshape(N_T, N_G)
+    x[1, :, :] = F1['Nm'].reshape(N_T, N_G)
+    x[2, :, :] = E['Nm'].reshape(N_T, N_G)
+    x[3, :, :] = F2['hm'].reshape(N_T, N_G)
+    x[4, :, :] = F1['hm'].reshape(N_T, N_G)
+    x[5, :, :] = E['hm'].reshape(N_T, N_G)
+    x[6, :, :] = F2['B_bot'].reshape(N_T, N_G)
+    x[7, :, :] = F2['B_top'].reshape(N_T, N_G)
+    x[8, :, :] = F1['B_bot'].reshape(N_T, N_G)
+    x[9, :, :] = E['B_bot'].reshape(N_T, N_G)
+    x[10, :, :] = E['B_top'].reshape(N_T, N_G)
 
     EDP = EDP_builder(x, alt)
+    if len(tail_shape) > 1:
+        EDP = EDP.reshape((N_T, alt.size) + tail_shape)
 
     return EDP
 
@@ -681,8 +687,9 @@ def run_iri_reg_grid(year, month, day, f107, hr_res=1, lat_res=1, lon_res=1,
         Integer month (range 1-12)
     day : int
         Integer day of month (range 1-31)
-    f107 : int or float
-        F10.7 index for the given day
+    f107 : int, float, or array-like
+        F10.7 index for the given day (scalar, 1-D array matching UT length,
+        or N-D array whose first dimension matches UT length)
     hr_res : int or float
         Time resolution in hours (default=1)
     lat_res : int or float
