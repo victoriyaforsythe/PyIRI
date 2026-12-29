@@ -258,8 +258,10 @@ def IRI_density_1day(year, mth, day, aUT, alon, alat, aalt, F107, coeff_dir,
         of any size [N_G].
     aalt : array-like
         Array of altitudes in km. Must be Numpy array of any size [N_V].
-    F107 : float
-        User provided F10.7 solar flux index in SFU.
+    F107 : int, float, or array-like
+        User provided F10.7 solar flux index in SFU. May be a scalar (applied
+        to all UT steps), a 1-D array of shape [N_T], or an N-D array whose
+        first dimension matches N_T (shape [N_T, ...]).
     coeff_dir : str
         Place where coefficients are located.
     ccir_or_ursi : int
@@ -1237,8 +1239,10 @@ def foE(mth, solzen_effective, alat, f107):
         Effective solar zenith angle with shape [ntime].
     alat : array-like
         Flattened array of latitudes in degrees with shape [ngrid].
-    f107 : float
-        F10.7 solar flux in SFU.
+    f107 : int, float, or array-like
+        F10.7 solar flux in SFU. May be a scalar, a 1-D array of length
+        matching the first dimension of ``solzen_effective``, or an N-D array
+        whose first dimension matches ``solzen_effective.shape[0]``.
 
     Returns
     -------
@@ -1275,15 +1279,27 @@ def foE(mth, solzen_effective, alat, f107):
     if (mth == 5) or (mth == 6) or (mth == 7) or (mth == 8):
         seas = 1
 
+    solzen_arr = np.asarray(solzen_effective, dtype=float)
+    alat_arr = np.asarray(alat, dtype=float)
+
+    n_ut = solzen_arr.shape[0] if solzen_arr.ndim >= 1 else 1
+    f107_arr, extra_shape = _prepare_f107(f107, n_ut)
+
     # introduce the latitudinal dependence
-    ee = fexp(np.deg2rad(0.3 * alat))
+    ee = fexp(np.deg2rad(0.3 * alat_arr))
 
     # combine seasonal and latitudinal dependence
     seasp = seas * (ee - 1.0) / (ee + 1.0)
 
+    if solzen_arr.ndim >= 1:
+        solzen_arr, f107_arr = _align_f107_to_array(
+            solzen_arr, f107_arr, extra_shape)
+        if len(extra_shape) > 0 and np.ndim(seasp) > 0:
+            seasp = seasp.reshape(seasp.shape + (1,) * len(extra_shape))
+
     # critical frequency
-    foE = np.sqrt(0.49 + (1.112 - 0.019 * seasp)**2 * np.sqrt(f107)
-                  * (np.cos(np.deg2rad(solzen_effective)))**0.6)
+    foE = np.sqrt(0.49 + (1.112 - 0.019 * seasp)**2 * np.sqrt(f107_arr)
+                  * (np.cos(np.deg2rad(solzen_arr)))**0.6)
 
     # turn nans into zeros
     foE = np.nan_to_num(foE)
@@ -2017,6 +2033,8 @@ def R12_2_F107(R12):
     F10.7_81, 81-day average, and F10.7_365, 365-day average.
 
     """
+    if not np.isscalar(R12):
+        R12 = np.asarray(R12, dtype=float)
     F107 = 63.75 + 0.728 * R12 + 8.9E-4 * R12**2
 
     return F107
@@ -2042,6 +2060,8 @@ def F107_2_R12(F107):
     F10.7_81, 81-day average, and F10.7_365, 365-day average.
 
     """
+    if not np.isscalar(F107):
+        F107 = np.asarray(F107, dtype=float)
     a = 8.9E-4
     b = 0.728
     c = 63.75 - F107
@@ -2077,6 +2097,8 @@ def R12_2_IG12(R12, version=2):
         raise ValueError("Sunspot number series version unknown (input="
                          + f"{version}). Options are version=1 (pre-2015 "
                          + "correction) or version=2 (post-2015 correction).")
+    if not np.isscalar(R12):
+        R12 = np.asarray(R12, dtype=float)
     if version == 2:
         IG12 = -11.5634 + 1.5332 * R12 - 0.0031 * R12**2
     elif version == 1:
@@ -2113,6 +2135,8 @@ def IG12_2_R12(IG12, version=2):
                          + f"{version}). Options are version=1 (pre-2015 "
                          + "correction) or version=2 (post-2015 correction).")
 
+    if not np.isscalar(IG12):
+        IG12 = np.asarray(IG12, dtype=float)
     if version == 2:
         a = -0.0031
         b = 1.5332
@@ -2442,26 +2466,30 @@ def reconstruct_density_from_parameters_1level(F2, F1, E, alt):
     Space Weather.
 
     """
+    alt = to_numpy_array(alt)
     s = F2['Nm'].shape
 
     N_T = s[0]
-    N_G = s[1]
+    tail_shape = s[1:]
+    N_G = int(np.prod(tail_shape))
 
     x = np.full((11, N_T, N_G), np.nan)
 
-    x[0, :, :] = F2['Nm'][:, :]
-    x[1, :, :] = F1['Nm'][:, :]
-    x[2, :, :] = E['Nm'][:, :]
-    x[3, :, :] = F2['hm'][:, :]
-    x[4, :, :] = F1['hm'][:, :]
-    x[5, :, :] = E['hm'][:, :]
-    x[6, :, :] = F2['B_bot'][:, :]
-    x[7, :, :] = F2['B_top'][:, :]
-    x[8, :, :] = F1['B_bot'][:, :]
-    x[9, :, :] = E['B_bot'][:, :]
-    x[10, :, :] = E['B_top'][:, :]
+    x[0, :, :] = F2['Nm'].reshape(N_T, N_G)
+    x[1, :, :] = F1['Nm'].reshape(N_T, N_G)
+    x[2, :, :] = E['Nm'].reshape(N_T, N_G)
+    x[3, :, :] = F2['hm'].reshape(N_T, N_G)
+    x[4, :, :] = F1['hm'].reshape(N_T, N_G)
+    x[5, :, :] = E['hm'].reshape(N_T, N_G)
+    x[6, :, :] = F2['B_bot'].reshape(N_T, N_G)
+    x[7, :, :] = F2['B_top'].reshape(N_T, N_G)
+    x[8, :, :] = F1['B_bot'].reshape(N_T, N_G)
+    x[9, :, :] = E['B_bot'].reshape(N_T, N_G)
+    x[10, :, :] = E['B_top'].reshape(N_T, N_G)
 
     EDP = EDP_builder(x, alt)
+    if len(tail_shape) > 1:
+        EDP = EDP.reshape((N_T, alt.size) + tail_shape)
 
     return EDP
 
@@ -2742,6 +2770,77 @@ def fractional_correction_of_dictionary(fraction1, fraction2, F_before,
     return F_new
 
 
+def _prepare_f107(F107, n_ut):
+    """Validate and normalize F10.7 input against the UT dimension.
+
+    Parameters
+    ----------
+    F107 : int, float, or array-like
+        F10.7 solar flux index [SFU]. May be a scalar (applied to all UT
+        steps), a 1-D array of shape (N_T,), or an N-D array whose first
+        dimension matches N_T (shape (N_T, ...)).
+    n_ut : int
+        Length of the UT dimension (N_T).
+
+    Returns
+    -------
+    f107_arr : float or numpy.ndarray
+        Float scalar if input was 0-D, otherwise float numpy.ndarray with
+        shape[0] == n_ut.
+    extra_shape : tuple
+        Trailing shape beyond the UT axis: () for scalar or 1-D F107, or
+        f107_arr.shape[1:] for 2-D+ F107.
+
+    Raises
+    ------
+    ValueError
+        If F107 is an array whose first dimension does not match n_ut.
+
+    """
+    f107_arr = np.asarray(F107, dtype=float)
+    if f107_arr.ndim == 0:
+        return float(f107_arr), ()
+    if f107_arr.shape[0] != n_ut:
+        raise ValueError(
+            "The first dimension of F107 must match the length of the UT "
+            f"dimension ({n_ut}), got shape {f107_arr.shape}."
+        )
+    return f107_arr, f107_arr.shape[1:]
+
+
+def _align_f107_to_array(arr, sol_val, extra_shape):
+    """Align a UT-leading parameter array and solar index for broadcasting.
+
+    Parameters
+    ----------
+    arr : numpy.ndarray
+        Parameter array with UT along axis 0, shape (N_T, *spatial_shape).
+    sol_val : float or numpy.ndarray
+        Scalar or array with shape (N_T, *extra_shape).
+    extra_shape : tuple
+        Trailing F10.7 dimensions beyond the UT axis.
+
+    Returns
+    -------
+    arr_aligned : numpy.ndarray
+        View of arr with trailing singleton dimensions for extra_shape.
+    sol_aligned : float or numpy.ndarray
+        Scalar or view of sol_val reshaped to broadcast against arr_aligned.
+
+    """
+    if np.ndim(sol_val) == 0:
+        return arr, sol_val
+    n_extra = len(extra_shape)
+    n_spatial = arr.ndim - 1
+    if n_extra > 0:
+        arr_aligned = arr.reshape(arr.shape + (1,) * n_extra)
+    else:
+        arr_aligned = arr
+    sol_shape = (sol_val.shape[0],) + (1,) * n_spatial + extra_shape
+    sol_aligned = sol_val.reshape(sol_shape)
+    return arr_aligned, sol_aligned
+
+
 def solar_interpolate(F_min, F_max, F107, solidx='IG12', solmin=0, solmax=100,
                       version=2):
     """Interpolate given array to provided F10.7 level.
@@ -2749,11 +2848,15 @@ def solar_interpolate(F_min, F_max, F107, solidx='IG12', solmin=0, solmax=100,
     Parameters
     ----------
     F_min : array-like
-        Any given array of parameters that corresponds to solar min.
+        Any given array of parameters that corresponds to solar min, with the
+        UT dimension along axis 0.
     F_max : array-like
-        Any given array of parameters that corresponds to solar max.
-    F107 : float
-        Solar radio flux at 10.7 cm (2800 MHz) to interpolate to [sfu].
+        Any given array of parameters that corresponds to solar max, with the
+        UT dimension along axis 0.
+    F107 : int, float, or array-like
+        Solar radio flux at 10.7 cm (2800 MHz) to interpolate to [sfu]. May be
+        a scalar, a 1-D array of shape (N_T,), or an N-D array whose first
+        dimension matches N_T (shape (N_T, ...)).
     solidx : str
         User choice of solar index. Choices are F107, IG12, and R12.
         (default='IG12')
@@ -2768,7 +2871,9 @@ def solar_interpolate(F_min, F_max, F107, solidx='IG12', solmin=0, solmax=100,
     Returns
     -------
     F : array-like
-        Parameters interpolated to the given F10.7.
+        Parameters interpolated to the given F10.7. Has shape ``F_min.shape``
+        for scalar or 1-D ``F107``, or ``F_min.shape + F107.shape[1:]`` for
+        multi-dimensional ``F107``.
 
     Notes
     -----
@@ -2789,20 +2894,27 @@ def solar_interpolate(F_min, F_max, F107, solidx='IG12', solmin=0, solmax=100,
     if solidx not in ['IG12', 'R12', 'F107']:
         raise ValueError(f"Solar index unknown (input={solidx}). Please select "
                          + "IG12, R12, or F107.")
-    if solidx == 'IG12':
-        sol = F107_2_IG12(F107, version=version)
-    elif solidx == 'R12':
-        sol = F107_2_R12(F107)
-    elif solidx == 'F107':
-        sol = F107
 
     # Convert to numpy float arrays
     F_min = to_numpy_array(F_min)
     F_max = to_numpy_array(F_max)
 
+    F107_arr, extra_shape = _prepare_f107(F107, F_min.shape[0])
+
+    if solidx == 'IG12':
+        sol = F107_2_IG12(F107_arr, version=version)
+    elif solidx == 'R12':
+        sol = F107_2_R12(F107_arr)
+    elif solidx == 'F107':
+        sol = F107_arr
+
+    F_min_aligned, sol_aligned = _align_f107_to_array(
+        F_min, sol, extra_shape)
+    F_max_aligned, _ = _align_f107_to_array(F_max, sol, extra_shape)
+
     # Linear interpolation
-    F = (F_min * (solmax - sol) / (solmax - solmin)
-         + F_max * (sol - solmin) / (solmax - solmin))
+    F = (F_min_aligned * (solmax - sol_aligned) / (solmax - solmin)
+         + F_max_aligned * (sol_aligned - solmin) / (solmax - solmin))
 
     return F
 
@@ -2862,9 +2974,11 @@ def solar_interpolation_of_dictionary(F, F107, solidx='IG12', solmin=0,
     ----------
     F : dict
         Dictionary of parameters with 2 levels of solar activity
-        specified as 1st dimension.
-    F107 : float
-        Solar radio flux at 10.7 cm (2800 MHz) to interpolate to [sfu].
+        specified as the last dimension.
+    F107 : int, float, or array-like
+        Solar radio flux at 10.7 cm (2800 MHz) to interpolate to [sfu]. May be
+        a scalar, a 1-D array of shape (N_T,), or an N-D array whose first
+        dimension matches N_T (shape (N_T, ...)).
     solidx : str
         User choice of solar index. Choices are F107, IG12, and R12.
         (default='IG12')
@@ -2922,13 +3036,9 @@ def solar_interpolation_of_dictionary(F, F107, solidx='IG12', solmin=0,
 
     for key in F:
         F_key = F[key]
-        F_key = np.swapaxes(F_key, 0, 2)
-
-        F_new[key] = solar_interpolate(F_key[0, :], F_key[1, :], F107,
+        F_new[key] = solar_interpolate(F_key[..., 0], F_key[..., 1], F107,
                                        version=version, solidx=solidx,
                                        solmin=solmin, solmax=solmax)
-
-        F_new[key] = np.swapaxes(F_new[key], 0, 1)
 
     return F_new
 
@@ -2941,8 +3051,10 @@ def solar_interpolation_of_dictionary_F2(F, F107, hmF2_model, version=2):
     F : dict
         Dictionary of F2 parameters with 2 levels of solar activity
         specified as 3rd dimension.
-    F107 : float
-        Solar radio flux at 10.7 cm (2800 MHz) to interpolate to [sfu].
+    F107 : int, float, or array-like
+        Solar radio flux at 10.7 cm (2800 MHz) to interpolate to [sfu]. May be
+        a scalar, a 1-D array of shape (N_T,), or an N-D array whose first
+        dimension matches N_T (shape (N_T, ...)).
     hmF2_model : str
         Model used for hmF2. Choices are SHU2015, AMTB2013, and BSE1979.
     version : int
@@ -2984,20 +3096,17 @@ def solar_interpolation_of_dictionary_F2(F, F107, hmF2_model, version=2):
 
     for key in F:
         F_key = F[key]
-        F_key = np.swapaxes(F_key, 0, 2)
 
         if (key in ['fo', 'B_top', 'B_bot'] or (
                 key == 'hm' and hmF2_model == 'SHU2015')):
-            F_new[key] = solar_interpolate(F_key[0, :], F_key[1, :], F107,
+            F_new[key] = solar_interpolate(F_key[..., 0], F_key[..., 1], F107,
                                            version=version, solidx='IG12',
                                            solmin=0, solmax=100)
 
         else:
-            F_new[key] = solar_interpolate(F_key[0, :], F_key[1, :], F107,
+            F_new[key] = solar_interpolate(F_key[..., 0], F_key[..., 1], F107,
                                            version=version, solidx='R12',
                                            solmin=0, solmax=100)
-
-        F_new[key] = np.swapaxes(F_new[key], 0, 1)
 
     return F_new
 
@@ -3175,8 +3284,9 @@ def run_iri_reg_grid(year, month, day, f107, hr_res=1, lat_res=1, lon_res=1,
         Integer month (range 1-12)
     day : int
         Integer day of month (range 1-31)
-    f107 : int or float
-        F10.7 index for the given day
+    f107 : int, float, or array-like
+        F10.7 index for the given day (scalar, 1-D array matching UT length,
+        or N-D array whose first dimension matches UT length)
     hr_res : int or float
         Time resolution in hours (default=1)
     lat_res : int or float
@@ -3381,7 +3491,9 @@ def edp_to_vtec(edp, aalt, min_alt=0.0, max_alt=202000.0):
 
     """
     # Get the different dimensions
-    num_t, num_v, num_g = edp.shape
+    num_t, num_v = edp.shape[:2]
+    spatial_shape = edp.shape[2:]
+    num_g = int(np.prod(spatial_shape))
 
     # Reshape the electron density information to be flat in the time-space dims
     edp_vert = edp.swapaxes(0, 1).reshape(num_v, num_t * num_g)
@@ -3415,7 +3527,7 @@ def edp_to_vtec(edp, aalt, min_alt=0.0, max_alt=202000.0):
     vtec = (edp_vert[alt_mask] * dist).sum(axis=0)
 
     # Convert to TECU and reshape to have unflattened time-space dims
-    vtec = vtec.reshape((num_t, num_g)) * 1.0e-16
+    vtec = vtec.reshape((num_t,) + spatial_shape) * 1.0e-16
 
     return vtec
 

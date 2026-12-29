@@ -9,6 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 * Cached the CCIR/URSI/Es coefficient file parsing in `read_ccir_ursi_coeff`
   so repeated calls for the same month/coeff_dir no longer re-read from
   disk, fixing a major performance bottleneck.
+* Vectorized F10.7 solar driver inputs across `main_library`, `sh_library`,
+  and `edp_update` to accept 1-D `(N_T,)` and N-D `(N_T, ...)` arrays aligned
+  with the UT dimension in addition to scalar values.
 
 ## 0.1.7 (07-14-2026)
 * Updated the SH coefficient files of parameters hmF2 AMTB2013, B0, B1,

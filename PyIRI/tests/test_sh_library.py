@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 import PyIRI
+from PyIRI.main_library import foE
 from PyIRI.main_library import freq2den
 from PyIRI.main_library import IG12_2_F107
 import PyIRI.sh_library as sh
@@ -1022,3 +1023,373 @@ def test_IRI_monthly_mean_par_dimensions(coord, exp_shape):
     # Magnetic field: (N_G,) for GEO and QD, (N_T, N_G) for MLT
     assert mag['modip'].shape == exp_shape
     assert mag['inc'].shape == exp_shape
+
+
+@pytest.mark.parametrize("coord", ['GEO', 'QD', 'MLT'])
+def test_gammaE_dynamic_vectorized_f107(coord):
+    """Test gammaE_dynamic with 1-D and 2-D F10.7 arrays.
+
+    Checks that vectorized F10.7 inputs match per-UT scalar calls across GEO,
+    QD, and MLT coordinate systems and raise ValueError on length mismatch.
+
+    Parameters
+    ----------
+    coord : str
+        Coordinate system used.
+    """
+    year, month, day = 2024, 6, 21
+    aUT = np.array([6.0, 12.0, 18.0])
+    if coord == 'MLT':
+        alon = np.array([[0.0, 60.0], [15.0, 75.0], [30.0, 90.0]])
+        alat = np.array([[10.0, 40.0], [12.0, 42.0], [14.0, 44.0]])
+    else:
+        alon = np.array([0.0, 60.0])
+        alat = np.array([10.0, 40.0])
+
+    f107_1d = np.array([80.0, 130.0, 180.0])
+    gamma_1d, solzen, solzen_eff, slon, slat = sh.gammaE_dynamic(
+        year, month, day, aUT, alon, alat, f107_1d, coord=coord)
+    assert gamma_1d.shape == (3, 2)
+    assert solzen.shape == (3, 2)
+    assert solzen_eff.shape == (3, 2)
+    assert slon.shape == (3,)
+    assert slat.shape == (3,)
+
+    for i, val in enumerate(f107_1d):
+        ref_gamma, _, _, _, _ = sh.gammaE_dynamic(
+            year, month, day, aUT, alon, alat, val, coord=coord)
+        np.testing.assert_allclose(gamma_1d[i], ref_gamma[i],
+                                   rtol=1e-12, atol=1e-12)
+
+    f107_2d = np.array([[80.0, 150.0], [130.0, 170.0], [180.0, 90.0]])
+    gamma_2d, solzen_2d, _, _, _ = sh.gammaE_dynamic(
+        year, month, day, aUT, alon, alat, f107_2d, coord=coord)
+    assert gamma_2d.shape == (3, 2, 2)
+    assert solzen_2d.shape == (3, 2)
+    for j in range(2):
+        ref_gamma, _, _, _, _ = sh.gammaE_dynamic(
+            year, month, day, aUT, alon, alat, f107_2d[:, j], coord=coord)
+        np.testing.assert_allclose(gamma_2d[..., j], ref_gamma,
+                                   rtol=1e-12, atol=1e-12)
+
+    with pytest.raises(ValueError, match="first dimension of F107"):
+        sh.gammaE_dynamic(year, month, day, aUT, alon, alat, [80.0, 120.0],
+                          coord=coord)
+
+
+def test_BSE_1979_model_vectorized_f107():
+    """Test BSE_1979_model with 1-D, 2-D, and pre-expanded F10.7 inputs.
+
+    Checks broadcasting for 1-D, 2-D (including N_G == N_F), and 3-D
+    pre-expanded arrays against scalar calls, plus length-mismatch errors.
+    """
+    M3000 = np.array([[3.0, 3.2], [3.1, 3.3], [2.9, 3.4]])
+    foF2 = np.array([[6.0, 7.0], [8.0, 9.0], [5.5, 6.5]])
+    foE = np.array([[2.5, 2.8], [3.0, 3.1], [2.2, 2.6]])
+    modip_1d = np.array([15.0, 45.0])
+    modip_2d = np.array([[15.0, 45.0], [18.0, 48.0], [20.0, 50.0]])
+    f107_1d = np.array([80.0, 130.0, 180.0])
+    f107_2d = np.array([[80.0, 150.0], [130.0, 170.0], [180.0, 90.0]])
+
+    for modip in (modip_1d, modip_2d):
+        out_1d = sh.BSE_1979_model(M3000, foF2, foE, modip, f107_1d)
+        assert out_1d.shape == (3, 2)
+        for i, val in enumerate(f107_1d):
+            ref = sh.BSE_1979_model(M3000, foF2, foE, modip, val)
+            np.testing.assert_allclose(out_1d[i], ref[i],
+                                       rtol=1e-12, atol=1e-12)
+
+        # Direct 2-D call with N_G == N_F == 2
+        out_2d = sh.BSE_1979_model(M3000, foF2, foE, modip, f107_2d)
+        assert out_2d.shape == (3, 2, 2)
+        for j in range(2):
+            ref = sh.BSE_1979_model(M3000, foF2, foE, modip, f107_2d[:, j])
+            np.testing.assert_allclose(out_2d[..., j], ref,
+                                       rtol=1e-12, atol=1e-12)
+
+        # Pre-expanded 3-D call (N_T=3, N_G=2, N_F=2)
+        M3000_3d = np.stack([M3000, M3000 + 0.1], axis=-1)
+        foF2_3d = np.stack([foF2, foF2 + 0.5], axis=-1)
+        foE_3d = np.stack([foE, foE + 0.2], axis=-1)
+        out_3d = sh.BSE_1979_model(M3000_3d, foF2_3d, foE_3d, modip, f107_2d)
+        assert out_3d.shape == (3, 2, 2)
+        for j in range(2):
+            ref = sh.BSE_1979_model(M3000_3d[..., j], foF2_3d[..., j],
+                                    foE_3d[..., j], modip, f107_2d[:, j])
+            np.testing.assert_allclose(out_3d[..., j], ref,
+                                       rtol=1e-12, atol=1e-12)
+
+    with pytest.raises(ValueError, match="first dimension of F107"):
+        sh.BSE_1979_model(M3000, foF2, foE, modip_1d, [80.0, 120.0])
+
+
+def test_thickness_F2_vectorized_f107():
+    """Test thickness_F2 with 1-D, 2-D, and pre-expanded F10.7 inputs.
+
+    Checks broadcasting for 1-D (N_T,), 2-D (N_T, N_G) with N_G == N_F, and
+    3-D (N_T, N_G, N_F) arrays against scalar calls, plus mismatch errors.
+    """
+    foF2 = np.array([[5.0, 8.0], [6.5, 9.5], [7.0, 10.0]])
+    M3000 = np.array([[3.0, 3.3], [3.1, 3.4], [3.2, 3.5]])
+    hmF2 = np.array([[300.0, 340.0], [310.0, 350.0], [320.0, 360.0]])
+    NmF2 = freq2den(foF2)
+    f107_1d = np.array([85.0, 130.0, 175.0])
+    f107_2d = np.array([[85.0, 145.0], [130.0, 165.0], [175.0, 95.0]])
+
+    b_top_1d, b_bot_1d = sh.thickness_F2(NmF2, foF2, M3000, hmF2, f107_1d)
+    assert b_top_1d.shape == (3, 2)
+    assert b_bot_1d.shape == (3, 2)
+    for i, val in enumerate(f107_1d):
+        r_top, r_bot = sh.thickness_F2(NmF2, foF2, M3000, hmF2, val)
+        np.testing.assert_allclose(b_top_1d[i], r_top[i],
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(b_bot_1d[i], r_bot[i],
+                                   rtol=1e-12, atol=1e-12)
+
+    # Direct 2-D call with N_G == N_F == 2
+    b_top_2d, b_bot_2d = sh.thickness_F2(NmF2, foF2, M3000, hmF2, f107_2d)
+    assert b_top_2d.shape == (3, 2, 2)
+    assert b_bot_2d.shape == (3, 2, 2)
+    for j in range(2):
+        r_top, r_bot = sh.thickness_F2(NmF2, foF2, M3000, hmF2, f107_2d[:, j])
+        np.testing.assert_allclose(b_top_2d[..., j], r_top,
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(b_bot_2d[..., j], r_bot,
+                                   rtol=1e-12, atol=1e-12)
+
+    # Pre-expanded 3-D call
+    foF2_3d = np.stack([foF2, foF2 + 1.0], axis=-1)
+    NmF2_3d = freq2den(foF2_3d)
+    M3000_3d = np.stack([M3000, M3000 + 0.1], axis=-1)
+    hmF2_3d = np.stack([hmF2, hmF2 + 15.0], axis=-1)
+    b_top_3d, b_bot_3d = sh.thickness_F2(
+        NmF2_3d, foF2_3d, M3000_3d, hmF2_3d, f107_2d)
+    assert b_top_3d.shape == (3, 2, 2)
+    assert b_bot_3d.shape == (3, 2, 2)
+    for j in range(2):
+        r_top, r_bot = sh.thickness_F2(
+            NmF2_3d[..., j], foF2_3d[..., j], M3000_3d[..., j],
+            hmF2_3d[..., j], f107_2d[:, j])
+        np.testing.assert_allclose(b_top_3d[..., j], r_top,
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(b_bot_3d[..., j], r_bot,
+                                   rtol=1e-12, atol=1e-12)
+
+    # 1-D inputs with 1-D F10.7
+    b_top_s, b_bot_s = sh.thickness_F2(
+        NmF2[:, 0], foF2[:, 0], M3000[:, 0], hmF2[:, 0], f107_1d)
+    assert b_top_s.shape == (3,)
+    assert b_bot_s.shape == (3,)
+
+    with pytest.raises(ValueError, match="first dimension of F107"):
+        sh.thickness_F2(NmF2, foF2, M3000, hmF2, [85.0, 130.0])
+
+
+@pytest.mark.parametrize("base_shape", [(3,), (3, 2), (3, 4)])
+def test_chained_bse_and_thickness_mixed_f107(base_shape):
+    """Test chained BSE_1979_model -> thickness_F2 and foE -> BSE_1979_model.
+
+    Verifies that passing an already-expanded array alongside unexpanded
+    sibling inputs aligns each array individually without double-expanding.
+
+    Parameters
+    ----------
+    base_shape : tuple
+        Base spatial/UT shape of unexpanded inputs.
+    """
+    rng = np.random.default_rng(42)
+    M3000 = 2.9 + 0.5 * rng.random(base_shape)
+    foF2 = 5.5 + 3.0 * rng.random(base_shape)
+    NmF2 = freq2den(foF2)
+    foE = 2.2 + 0.8 * rng.random(base_shape)
+    modip = (np.linspace(15.0, 50.0, base_shape[-1])
+             if len(base_shape) > 1 else np.array([15.0, 30.0, 45.0]))
+    f107_2d = np.array([[85.0, 145.0], [130.0, 165.0], [175.0, 95.0]])
+
+    # Chained BSE_1979_model -> thickness_F2 (hm_vec is already expanded)
+    hm_vec = sh.BSE_1979_model(M3000, foF2, foE, modip, f107_2d)
+    assert hm_vec.shape == base_shape + (2,)
+    b_top, b_bot = sh.thickness_F2(NmF2, foF2, M3000, hm_vec, f107_2d)
+    assert b_top.shape == base_shape + (2,)
+    assert b_bot.shape == base_shape + (2,)
+    for j in range(2):
+        ref_hm = sh.BSE_1979_model(M3000, foF2, foE, modip, f107_2d[:, j])
+        ref_top, ref_bot = sh.thickness_F2(
+            NmF2, foF2, M3000, ref_hm, f107_2d[:, j])
+        np.testing.assert_allclose(b_top[..., j], ref_top,
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(b_bot[..., j], ref_bot,
+                                   rtol=1e-12, atol=1e-12)
+
+    # Converse mixed case: foF2 already expanded while M3000 and foE are not
+    foF2_exp = np.stack([foF2, foF2 + 0.7], axis=-1)
+    hm_mixed = sh.BSE_1979_model(M3000, foF2_exp, foE, modip, f107_2d)
+    assert hm_mixed.shape == base_shape + (2,)
+    for j in range(2):
+        ref_hm = sh.BSE_1979_model(
+            M3000, foF2_exp[..., j], foE, modip, f107_2d[:, j])
+        np.testing.assert_allclose(hm_mixed[..., j], ref_hm,
+                                   rtol=1e-12, atol=1e-12)
+
+
+def test_chained_ml_foE_to_BSE_1979_model():
+    """Test chaining main_library.foE(..., f107_2d) into BSE_1979_model.
+
+    Verifies that an expanded foE array from main_library.foE broadcasts
+    cleanly with unexpanded M3000 and foF2 in BSE_1979_model.
+    """
+    M3000 = np.full((3, 4), 3.1)
+    foF2 = np.full((3, 4), 7.5)
+    solzen = np.full((3, 4), 35.0)
+    alat = np.linspace(10.0, 40.0, 4)
+    modip = np.linspace(15.0, 50.0, 4)
+    f107_2d = np.array([[85.0, 145.0], [130.0, 165.0], [175.0, 95.0]])
+
+    foE_exp = foE(6, solzen, alat, f107_2d)
+    assert foE_exp.shape == (3, 4, 2)
+    hm_vec = sh.BSE_1979_model(M3000, foF2, foE_exp, modip, f107_2d)
+    assert hm_vec.shape == (3, 4, 2)
+    for j in range(2):
+        foE_ref = foE(6, solzen, alat, f107_2d[:, j])
+        hm_ref = sh.BSE_1979_model(M3000, foF2, foE_ref, modip, f107_2d[:, j])
+        np.testing.assert_allclose(hm_vec[..., j], hm_ref,
+                                   rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("hmF2_model", ['SHU2015', 'AMTB2013', 'BSE1979'])
+@pytest.mark.parametrize("coord", ['GEO', 'MLT'])
+def test_IRI_density_1day_vectorized_f107_1d(hmF2_model, coord):
+    """Test sh_library.IRI_density_1day with 1-D F10.7 array.
+
+    Checks that a 1-D F10.7 array matching aUT produces exact slice-by-slice
+    agreement with scalar F10.7 calls across hmF2 models and coordinates.
+
+    Parameters
+    ----------
+    hmF2_model : str
+        hmF2 model to use.
+    coord : str
+        Coordinate system to use.
+    """
+    year, mth, day = 2024, 6, 21
+    aUT = np.array([6.0, 12.0, 18.0])
+    alon = np.array([10.0, 50.0]) if coord == 'GEO' else np.array([2.0, 14.0])
+    alat = np.array([15.0, 45.0])
+    aalt = np.linspace(100.0, 500.0, 5)
+    f107_1d = np.array([80.0, 130.0, 180.0])
+
+    F2, F1, E, Es, sun, mag, EDP = sh.IRI_density_1day(
+        year, mth, day, aUT, alon, alat, aalt, f107_1d,
+        hmF2_model=hmF2_model, coord=coord, old_output=False)
+
+    assert F2['fo'].shape == (3, 2)
+    assert EDP.shape == (3, 5, 2)
+
+    for i, val in enumerate(f107_1d):
+        s_F2, s_F1, s_E, s_Es, _, _, s_EDP = sh.IRI_density_1day(
+            year, mth, day, aUT, alon, alat, aalt, val,
+            hmF2_model=hmF2_model, coord=coord, old_output=False)
+        for d_vec, d_ref in ((F2, s_F2), (F1, s_F1), (E, s_E), (Es, s_Es)):
+            for key in d_vec:
+                np.testing.assert_allclose(d_vec[key][i], d_ref[key][i],
+                                           rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(EDP[i], s_EDP[i], rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("hmF2_model", ['SHU2015', 'AMTB2013', 'BSE1979'])
+@pytest.mark.parametrize("coord", ['GEO', 'MLT'])
+def test_IRI_density_1day_vectorized_f107_2d(hmF2_model, coord):
+    """Test sh_library.IRI_density_1day with 2-D F10.7 arrays.
+
+    Checks multi-UT 2-D F10.7 arrays (including N_G == N_F), single-UT
+    multiple-F10.7 arrays, and ValueError on UT/F10.7 dimension mismatch
+    across GEO and MLT coordinates.
+
+    Parameters
+    ----------
+    hmF2_model : str
+        hmF2 model to use.
+    coord : str
+        Coordinate system to use.
+    """
+    year, mth, day = 2024, 6, 21
+    aUT = np.array([6.0, 14.0])
+    alon = np.array([10.0, 50.0]) if coord == 'GEO' else np.array([2.0, 14.0])
+    alat = np.array([15.0, 45.0])
+    aalt = np.linspace(100.0, 500.0, 5)
+    f107_2d = np.array([[80.0, 150.0],
+                        [110.0, 180.0]])
+
+    F2, F1, E, Es, _, _, EDP = sh.IRI_density_1day(
+        year, mth, day, aUT, alon, alat, aalt, f107_2d,
+        hmF2_model=hmF2_model, coord=coord, old_output=False)
+
+    assert F2['fo'].shape == (2, 2, 2)
+    assert EDP.shape == (2, 5, 2, 2)
+
+    for j in range(2):
+        r_F2, r_F1, r_E, r_Es, _, _, r_EDP = sh.IRI_density_1day(
+            year, mth, day, aUT, alon, alat, aalt, f107_2d[:, j],
+            hmF2_model=hmF2_model, coord=coord, old_output=False)
+        for d_vec, d_ref in ((F2, r_F2), (F1, r_F1), (E, r_E), (Es, r_Es)):
+            for key in d_vec:
+                np.testing.assert_allclose(d_vec[key][..., j], d_ref[key],
+                                           rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(EDP[..., j], r_EDP, rtol=1e-12, atol=1e-12)
+
+    # Single UT with multiple F10.7 values
+    f107_single = np.array([[75.0, 125.0, 175.0]])
+    F2_s, _, _, _, _, _, EDP_s = sh.IRI_density_1day(
+        year, mth, day, 12.0, alon, alat, aalt, f107_single,
+        hmF2_model=hmF2_model, coord=coord, old_output=False)
+    assert F2_s['fo'].shape == (1, 2, 3)
+    assert EDP_s.shape == (1, 5, 2, 3)
+    for j in range(3):
+        r_F2, _, _, _, _, _, r_EDP = sh.IRI_density_1day(
+            year, mth, day, 12.0, alon, alat, aalt, f107_single[0, j],
+            hmF2_model=hmF2_model, coord=coord, old_output=False)
+        np.testing.assert_allclose(F2_s['fo'][..., j], r_F2['fo'],
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(EDP_s[..., j], r_EDP,
+                                   rtol=1e-12, atol=1e-12)
+
+    with pytest.raises(ValueError, match="first dimension of F107"):
+        sh.IRI_density_1day(
+            year, mth, day, aUT, alon, alat, aalt, [80.0, 110.0, 140.0],
+            hmF2_model=hmF2_model, coord=coord, old_output=False)
+
+
+def test_sporadic_E_1day_and_run_iri_reg_grid_vectorized_f107():
+    """Test sporadic_E_1day and run_iri_reg_grid with vectorized F10.7.
+
+    Checks that both wrapper functions accept 1-D and 2-D F10.7 inputs aligned
+    with the UT dimension and match scalar calls.
+    """
+    aUT = np.array([0.0, 12.0])
+    alon = np.array([0.0, 90.0])
+    alat = np.array([10.0, 40.0])
+    f107_1d = np.array([90.0, 160.0])
+
+    with pytest.warns(FutureWarning, match="IRI_density_1day"):
+        es_vec = sh.sporadic_E_1day(2024, 6, 21, aUT, alon, alat, f107_1d)
+    assert es_vec['fo'].shape == (2, 2)
+    for i, val in enumerate(f107_1d):
+        with pytest.warns(FutureWarning, match="IRI_density_1day"):
+            es_ref = sh.sporadic_E_1day(2024, 6, 21, aUT, alon, alat, val)
+        np.testing.assert_allclose(es_vec['fo'][i], es_ref['fo'][i],
+                                   rtol=1e-12, atol=1e-12)
+
+    out = sh.run_iri_reg_grid(
+        2024, 6, 21, f107_1d, hr_res=12, lat_res=90, lon_res=180,
+        alt_res=200, alt_min=100, alt_max=500, old_output=False)
+    f2, edp = out[6], out[12]
+    assert f2['fo'].shape[0] == 2
+    assert edp.shape[0] == 2
+    for i, val in enumerate(f107_1d):
+        ref = sh.run_iri_reg_grid(
+            2024, 6, 21, val, hr_res=12, lat_res=90, lon_res=180,
+            alt_res=200, alt_min=100, alt_max=500, old_output=False)
+        np.testing.assert_allclose(f2['fo'][i], ref[6]['fo'][i],
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(edp[i], ref[12][i],
+                                   rtol=1e-12, atol=1e-12)

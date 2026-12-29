@@ -1,6 +1,7 @@
 """Unit tests for PyIRI's edp_update module."""
 
 import numpy as np
+import pytest
 
 import PyIRI
 from PyIRI import edp_update
@@ -280,3 +281,89 @@ def test_derive_dependent_F1_parameters_output():
     assert np.allclose(hmF1, expected_hmF1, atol=1e-6), "hmF1 mismatch"
     assert np.allclose(thickness, expected_thickness,
                        atol=1e-6), "thickness mismatch"
+
+
+def test_IRI_density_1day_vectorized_f107():
+    """Test edp_update.IRI_density_1day with 1-D and 2-D F10.7 arrays.
+
+    Checks exact agreement between vectorized F10.7 calls (1-D, 2-D, and
+    single-UT multi-F10.7) and scalar calls, plus mismatch ValueError.
+    """
+    year, mth, day = 2024, 6, 21
+    aUT = np.array([6.0, 12.0, 18.0])
+    alon = np.array([0.0, 40.0])
+    alat = np.array([10.0, 35.0])
+    aalt = np.linspace(100.0, 500.0, 5)
+    f107_1d = np.array([80.0, 125.0, 170.0])
+
+    F2, F1, E, Es, _, _, EDP = edp_update.IRI_density_1day(
+        year, mth, day, aUT, alon, alat, aalt, f107_1d, PyIRI.coeff_dir)
+
+    assert F2['fo'].shape == (3, 2)
+    assert EDP.shape == (3, 5, 2)
+
+    for i, val in enumerate(f107_1d):
+        s_F2, s_F1, s_E, s_Es, _, _, s_EDP = edp_update.IRI_density_1day(
+            year, mth, day, aUT, alon, alat, aalt, val, PyIRI.coeff_dir)
+        for d_vec, d_ref in ((F2, s_F2), (F1, s_F1), (E, s_E), (Es, s_Es)):
+            for key in d_vec:
+                np.testing.assert_allclose(d_vec[key][i], d_ref[key][i],
+                                           rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(EDP[i], s_EDP[i], rtol=1e-12, atol=1e-12)
+
+    f107_2d = np.array([[80.0, 140.0],
+                        [125.0, 160.0],
+                        [170.0, 95.0]])
+    F2_2d, F1_2d, E_2d, Es_2d, _, _, EDP_2d = edp_update.IRI_density_1day(
+        year, mth, day, aUT, alon, alat, aalt, f107_2d, PyIRI.coeff_dir)
+    assert F2_2d['fo'].shape == (3, 2, 2)
+    assert EDP_2d.shape == (3, 5, 2, 2)
+
+    for j in range(2):
+        r_F2, r_F1, r_E, r_Es, _, _, r_EDP = edp_update.IRI_density_1day(
+            year, mth, day, aUT, alon, alat, aalt, f107_2d[:, j],
+            PyIRI.coeff_dir)
+        for d_vec, d_ref in ((F2_2d, r_F2), (F1_2d, r_F1),
+                             (E_2d, r_E), (Es_2d, r_Es)):
+            for key in d_vec:
+                np.testing.assert_allclose(d_vec[key][..., j], d_ref[key],
+                                           rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(EDP_2d[..., j], r_EDP,
+                                   rtol=1e-12, atol=1e-12)
+
+    # Single UT with multiple F10.7 values
+    f107_single = np.array([[75.0, 125.0, 175.0]])
+    F2_s, _, _, _, _, _, EDP_s = edp_update.IRI_density_1day(
+        year, mth, day, np.array([12.0]), alon, alat, aalt, f107_single,
+        PyIRI.coeff_dir)
+    assert F2_s['fo'].shape == (1, 2, 3)
+    assert EDP_s.shape == (1, 5, 2, 3)
+
+    with pytest.raises(ValueError, match="first dimension of F107"):
+        edp_update.IRI_density_1day(
+            year, mth, day, aUT, alon, alat, aalt, [80.0, 120.0],
+            PyIRI.coeff_dir)
+
+
+def test_run_iri_reg_grid_vectorized_f107():
+    """Test edp_update.run_iri_reg_grid with an array of F10.7 values.
+
+    Checks that passing a 1-D F10.7 array matching the regular UT grid works
+    and matches scalar calls.
+    """
+    f107_arr = np.array([90.0, 150.0])
+    out = edp_update.run_iri_reg_grid(
+        2024, 6, 21, f107_arr, hr_res=12, lat_res=90, lon_res=180,
+        alt_res=200, alt_min=100, alt_max=500)
+    f2, edp = out[6], out[12]
+    assert f2['fo'].shape[0] == 2
+    assert edp.shape[0] == 2
+
+    for i, val in enumerate(f107_arr):
+        ref = edp_update.run_iri_reg_grid(
+            2024, 6, 21, val, hr_res=12, lat_res=90, lon_res=180,
+            alt_res=200, alt_min=100, alt_max=500)
+        np.testing.assert_allclose(f2['fo'][i], ref[6]['fo'][i],
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(edp[i], ref[12][i],
+                                   rtol=1e-12, atol=1e-12)

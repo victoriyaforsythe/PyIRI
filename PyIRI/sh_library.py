@@ -384,8 +384,10 @@ def IRI_density_1day(year, month, day, aUT, alon, alat, aalt, F107,
     aalt : array-like
         Altitude [km]. Scalar inputs will be converted to a Numpy array.
         Shape (N_V,)
-    F107 : int or float
-        User provided F10.7 solar flux index [SFU].
+    F107 : int, float, or array-like
+        User provided F10.7 solar flux index [SFU]. May be a scalar (applied
+        to all UT steps), a 1-D array of shape (N_T,), or an N-D array whose
+        first dimension matches N_T (shape (N_T, ...)).
     coeff_dir: str
         Directory where the coefficient files are stored. If None, uses the
         default coefficient files stored in PyIRI.coeff_dir. (default=None)
@@ -598,7 +600,9 @@ def IRI_density_1day(year, month, day, aUT, alon, alat, aalt, F107,
     NmEs = ml.limit_Nm(NmEs)
 
     # Probability of F1 layer appearance based on solar zenith angle
-    P_F1 = Probability_F1_with_solzen(solzen)
+    P_F1 = _broadcast_to_target(Probability_F1_with_solzen(solzen), foF2.shape)
+    solzen = _broadcast_to_target(solzen, foF2.shape)
+    solzen_eff = _broadcast_to_target(solzen_eff, foF2.shape)
 
     # Derive dependent F1 parameters after the interpolation so that the F1
     # location does not carry the little errors caused by the interpolation
@@ -822,8 +826,10 @@ def sporadic_E_1day(year, month, day, aUT, alon, alat, F107, coeff_dir=None,
         Flattened array of latitude (geographic or quasi-dipole) [deg]. Scalar
         inputs will be converted to a Numpy array.
         Shape (N_G,)
-    F107 : int or float
-        User provided F10.7 solar flux index [SFU].
+    F107 : int, float, or array-like
+        User provided F10.7 solar flux index [SFU]. May be a scalar, a 1-D
+        array of shape (N_T,), or an N-D array whose first dimension matches
+        N_T (shape (N_T, ...)).
     coeff_dir: str
         Directory where the coefficient files are stored. If None, uses the
         default coefficient files stored in PyIRI.coeff_dir. (default=None)
@@ -996,8 +1002,10 @@ def run_iri_reg_grid(year, month, day, F107, coeff_dir=None, hr_res=1,
         Month of the year.
     day : int
         Day of the month.
-    F107 : int or float
-        User provided F10.7 solar flux index [sfu].
+    F107 : int, float, or array-like
+        User provided F10.7 solar flux index [sfu]. May be a scalar, a 1-D
+        array of shape (N_T,), or an N-D array whose first dimension matches
+        N_T (shape (N_T, ...)).
     coeff_dir: str
         Directory where the coefficient files are stored. If None, uses the
         default coefficient files stored in PyIRI.coeff_dir. (default=None)
@@ -1433,8 +1441,9 @@ def gammaE_dynamic(year, month, day, aUT, alon, alat, F107, coord='GEO'):
         Flattened array of geographic latitudes [deg]. Scalar inputs will be
         converted to a Numpy array.
         Shape (N_G,) if coord='GEO', else (N_T, N_G)
-    F107 : int or float
-        F10.7 solar input [sfu].
+    F107 : int, float, or array-like
+        F10.7 solar input [sfu]. May be a scalar, a 1-D array of shape (N_T,),
+        or an N-D array whose first dimension matches N_T (shape (N_T, ...)).
     coord : str
         Coordinate system. Options are 'GEO' for geographic, 'QD' for quasi-
         dipole, and 'MLT' for magnetic local time. (default='GEO')
@@ -1485,8 +1494,7 @@ def gammaE_dynamic(year, month, day, aUT, alon, alat, F107, coord='GEO'):
         N_G = alon.shape[0]
         N_T = aUT.shape[0]
 
-    # Initialize numerical map arrays for 2 levels of solar activity
-    gamma_E = np.zeros((N_T, N_G))
+    # Initialize solar zenith angle arrays
     solzen_out = np.zeros((N_T, N_G))
     solzen_eff_out = np.zeros((N_T, N_G))
 
@@ -1495,49 +1503,49 @@ def gammaE_dynamic(year, month, day, aUT, alon, alat, F107, coord='GEO'):
     slat = np.zeros((N_T))
 
     # Loop to select the correct grid at each UT time
-    for iIG in range(0, 2):
-        for iUT in range(0, N_T):
-            if len(alon.shape) > 1:
-                alon_iUT = alon[iUT, :]
-                alat_iUT = alat[iUT, :]
-            else:
-                alon_iUT = alon
-                alat_iUT = alat
+    for iUT in range(0, N_T):
+        if len(alon.shape) > 1:
+            alon_iUT = alon[iUT, :]
+            alat_iUT = alat[iUT, :]
+        else:
+            alon_iUT = alon
+            alat_iUT = alat
 
-            solzen_t, slon_t, slat_t = ml.solzen_timearray_grid(
-                year,
-                month,
-                day,
-                np.array([aUT[iUT]]),
-                alon_iUT,
-                alat_iUT)
+        solzen_t, slon_t, slat_t = ml.solzen_timearray_grid(
+            year,
+            month,
+            day,
+            np.array([aUT[iUT]]),
+            alon_iUT,
+            alat_iUT)
 
-            # Convert subsolar point geographic coordinates back to magnetic if
-            # user choice of coordinates is magnetic
-            if coord != 'GEO':
-                pdtime = (pd.to_datetime(dt.datetime(year, month, day)
-                          + pd.to_timedelta(aUT[iUT], 'hours')))
-                if coord == 'MLT':
-                    slat_t, slon_t = Apex(slat_t, slon_t, pdtime, 'GEO_2_MLT')
-                elif coord == 'QD':
-                    slat_t, slon_t = Apex(slat_t, slon_t, pdtime, 'GEO_2_QD')
+        # Convert subsolar point geographic coordinates back to magnetic if
+        # user choice of coordinates is magnetic
+        if coord != 'GEO':
+            pdtime = (pd.to_datetime(dt.datetime(year, month, day)
+                      + pd.to_timedelta(aUT[iUT], 'hours')))
+            if coord == 'MLT':
+                slat_t, slon_t = Apex(slat_t, slon_t, pdtime, 'GEO_2_MLT')
+            elif coord == 'QD':
+                slat_t, slon_t = Apex(slat_t, slon_t, pdtime, 'GEO_2_QD')
 
-            # Convert [-180,180] to [0,360] degrees geographic longitude if
-            # user choice is [0,360]
-            elif np.nanmin(alon) >= 0:
-                slon_t += 180
+        # Convert [-180,180] to [0,360] degrees geographic longitude if
+        # user choice is [0,360]
+        elif np.nanmin(alon) >= 0:
+            slon_t += 180
 
-            slon[iUT] = slon_t[0]
-            slat[iUT] = slat_t[0]
-            solzen = solzen_t[0, :]
+        slon[iUT] = slon_t[0]
+        slat[iUT] = slat_t[0]
+        solzen = solzen_t[0, :]
 
-            # Effective solar zenith angle
-            solzen_eff = ml.solzen_effective(solzen)
+        # Effective solar zenith angle
+        solzen_eff = ml.solzen_effective(solzen)
 
-            # Save output arrays
-            gamma_E[iUT, :] = ml.foE(month, solzen_eff, alat_iUT, F107)
-            solzen_out[iUT, :] = solzen
-            solzen_eff_out[iUT, :] = solzen_eff
+        # Save output arrays
+        solzen_out[iUT, :] = solzen
+        solzen_eff_out[iUT, :] = solzen_eff
+
+    gamma_E = ml.foE(month, solzen_eff_out, alat, F107)
 
     return gamma_E, solzen_out, solzen_eff_out, slon, slat
 
@@ -1995,14 +2003,18 @@ def EDP_builder_continuous(F2, F1, E, aalt):
     Space Weather.
 
     """
-    # Number of elements in horizontal dimension of grid
-    N_G = F2['Nm'].shape[1]
+    aalt = ml.to_numpy_array(aalt)
+    s = F2['Nm'].shape
+
+    # Time dimension
+    N_T = s[0]
+
+    # Horizontal (and any trailing F10.7) dimensions
+    tail_shape = s[1:]
+    N_G = int(np.prod(tail_shape))
 
     # Vertical dimension
     N_V = aalt.size
-
-    # Time dimension
-    N_T = F2['Nm'].shape[0]
 
     # Empty arrays
     density_F2 = np.zeros((N_V, N_T, N_G))
@@ -2015,18 +2027,18 @@ def EDP_builder_continuous(F2, F1, E, aalt):
     a_alt = np.swapaxes(a_alt, 0, 2)
 
     # Import parameter data
-    NmF2 = F2['Nm']
-    NmF1 = F1['Nm']
-    NmE = E['Nm']
-    hmF2 = F2['hm']
-    hmF1 = F1['hm']
-    hmE = E['hm']
-    B0 = F2['B0']
-    B1 = F2['B1']
-    B_F2_top = F2['B_top']
-    B_F1_bot = F1['B_bot']
-    B_E_bot = E['B_bot']
-    B_E_top = E['B_top']
+    NmF2 = F2['Nm'].reshape(N_T, N_G)
+    NmF1 = F1['Nm'].reshape(N_T, N_G)
+    NmE = E['Nm'].reshape(N_T, N_G)
+    hmF2 = F2['hm'].reshape(N_T, N_G)
+    hmF1 = F1['hm'].reshape(N_T, N_G)
+    hmE = E['hm'].reshape(N_T, N_G)
+    B0 = F2['B0'].reshape(N_T, N_G)
+    B1 = F2['B1'].reshape(N_T, N_G)
+    B_F2_top = F2['B_top'].reshape(N_T, N_G).copy()
+    B_F1_bot = F1['B_bot'].reshape(N_T, N_G)
+    B_E_bot = E['B_bot'].reshape(N_T, N_G)
+    B_E_top = E['B_top'].reshape(N_T, N_G)
 
     # Set to some parameters if zero or lower:
     B_F2_top[np.where(B_F2_top <= 0)] = 10
@@ -2097,6 +2109,8 @@ def EDP_builder_continuous(F2, F1, E, aalt):
 
     # Reshape to correct shape
     density = np.swapaxes(density, 0, 1)
+    if len(tail_shape) > 1:
+        density = density.reshape((N_T, N_V) + tail_shape)
 
     return density
 
@@ -2222,6 +2236,120 @@ def derive_dependent_F1_parameters(P, NmF2, hmF2, B0, B1, hmE, threshold=0.1,
     return NmF1, foF1, hmF1, B_F1_bot
 
 
+def _broadcast_to_target(arr, target_shape):
+    """Broadcast a 2-D array to a target shape with trailing F10.7 axes.
+
+    Parameters
+    ----------
+    arr : numpy.ndarray
+        Array of shape ``(N_T, N_G)``.
+    target_shape : tuple
+        Target shape ``(N_T, N_G, *extra_shape)``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Unchanged ``arr`` when ``arr.shape == target_shape``, else a writable
+        broadcast copy of shape ``target_shape``.
+
+    """
+    if arr.shape == target_shape:
+        return arr
+    extra_dims = (1,) * (len(target_shape) - arr.ndim)
+    return np.broadcast_to(arr.reshape(arr.shape + extra_dims),
+                           target_shape).copy()
+
+
+def _expand_trailing(arr, n_extra):
+    """Append trailing singleton dimensions to non-scalar arrays.
+
+    Parameters
+    ----------
+    arr : numpy.ndarray
+        Input array.
+    n_extra : int
+        Number of trailing singleton dimensions to append.
+
+    Returns
+    -------
+    numpy.ndarray
+        Reshaped view if ``n_extra > 0`` and ``arr.ndim > 0``, else ``arr``.
+
+    """
+    if n_extra > 0 and arr.ndim > 0:
+        return arr.reshape(arr.shape + (1,) * n_extra)
+    return arr
+
+
+def _align_solar_inputs(arrays, sol_val, extra_shape):
+    """Align parameter arrays and solar index for N-D F10.7 broadcasting.
+
+    Determines the unexpanded spatial rank across ``arrays`` so that mixed or
+    chained inputs (e.g., an already-expanded array returned by
+    ``BSE_1979_model`` or ``main_library.foE`` alongside unexpanded sibling
+    arrays) are aligned individually without double-expanding any input.
+
+    Parameters
+    ----------
+    arrays : tuple of numpy.ndarray
+        UT-leading parameter arrays (each scalar, ``(N_T, *spatial)``, or
+        already expanded ``(N_T, *spatial, *extra_shape)``).
+    sol_val : float or numpy.ndarray
+        Scalar or solar index array of shape ``(N_T, *extra_shape)``.
+    extra_shape : tuple
+        Trailing F10.7 dimensions beyond the UT axis.
+
+    Returns
+    -------
+    aligned : tuple of numpy.ndarray
+        Parameter arrays aligned to broadcast with ``sol_aligned``.
+    sol_aligned : float or numpy.ndarray
+        Solar index reshaped to broadcast against ``aligned``.
+    expanded_ndim : int
+        Target rank of aligned outputs (0 when ``sol_val`` is scalar).
+
+    """
+    n_extra = len(extra_shape)
+    non_scalar = [arr for arr in arrays if arr.ndim > 0]
+
+    if n_extra == 0:
+        if np.ndim(sol_val) == 0:
+            return arrays, sol_val, 0
+        max_ndim = max((arr.ndim for arr in non_scalar), default=1)
+        sol_shape = (sol_val.shape[0],) + (1,) * max(max_ndim - 1, 0)
+        return arrays, sol_val.reshape(sol_shape), max_ndim
+
+    if not non_scalar:
+        return arrays, sol_val, np.ndim(sol_val)
+
+    min_ndim = min(arr.ndim for arr in non_scalar)
+    max_ndim = max(arr.ndim for arr in non_scalar)
+    has_expanded_max = any(
+        arr.ndim == max_ndim and arr.shape[-n_extra:] == extra_shape
+        for arr in non_scalar
+    )
+    all_expanded = (
+        min_ndim >= 2 + n_extra
+        and all(arr.shape[-n_extra:] == extra_shape for arr in non_scalar)
+    )
+
+    if max_ndim == min_ndim + n_extra and has_expanded_max:
+        base_ndim, expanded_ndim = min_ndim, max_ndim
+    elif all_expanded:
+        base_ndim, expanded_ndim = max_ndim - n_extra, max_ndim
+    else:
+        base_ndim, expanded_ndim = max_ndim, max_ndim + n_extra
+
+    aligned = tuple(
+        arr if (arr.ndim == 0 or (arr.ndim == expanded_ndim
+                                  and arr.shape[-n_extra:] == extra_shape))
+        else _expand_trailing(arr, n_extra)
+        for arr in arrays
+    )
+    sol_shape = (sol_val.shape[0],) + (1,) * max(base_ndim - 1, 0) + extra_shape
+    return aligned, sol_val.reshape(sol_shape), expanded_ndim
+
+
 def BSE_1979_model(M3000, foF2, foE, modip, F107):
     """Return hmF2 for the BSE-1979 model for a specific F10.7.
 
@@ -2229,14 +2357,16 @@ def BSE_1979_model(M3000, foF2, foE, modip, F107):
     ----------
     M3000 : array-like
         Propagation parameter for F2 region.
-    foE : array-like
-        Critical frequency of E region [MHz].
     foF2 : array-like
         Critical frequency of F2 region [MHz].
+    foE : array-like
+        Critical frequency of E region [MHz].
     modip : array-like
         Modified dip angle [deg].
-    F107: int or float
-        F10.7 solar activity input [sfu].
+    F107 : int, float, or array-like
+        F10.7 solar activity input [sfu]. May be a scalar, a 1-D array of
+        shape (N_T,), or an N-D array whose first dimension matches N_T
+        (shape (N_T, ...)).
 
     Returns
     -------
@@ -2258,7 +2388,23 @@ def BSE_1979_model(M3000, foF2, foE, modip, F107):
     of Geophysics, 60.
 
     """
-    R12 = ml.F107_2_R12(F107)
+    M3000 = np.asarray(M3000, dtype=float)
+    foF2 = np.asarray(foF2, dtype=float)
+    foE = np.asarray(foE, dtype=float)
+    modip = np.asarray(modip, dtype=float)
+
+    n_ut = next((arr.shape[0] for arr in (foF2, M3000, foE)
+                 if arr.ndim >= 1), 1)
+    F107_arr, extra_shape = ml._prepare_f107(F107, n_ut)
+    R12 = ml.F107_2_R12(F107_arr)
+    (M3000, foF2, foE), R12, expanded_ndim = _align_solar_inputs(
+        (M3000, foF2, foE), R12, extra_shape)
+
+    n_extra = len(extra_shape)
+    if n_extra > 0 and modip.ndim > 0 and not (
+        modip.ndim == expanded_ndim and modip.shape[-n_extra:] == extra_shape
+    ):
+        modip = _expand_trailing(modip, n_extra)
 
     ratio = foF2 / foE
     f1 = 0.00232 * R12 + 0.222
@@ -2266,8 +2412,7 @@ def BSE_1979_model(M3000, foF2, foE, modip, F107):
     f3 = 1.2 - 0.0116 * np.exp(R12 / 41.84)
     f4 = 0.096 * (R12 - 25.) / 150.
 
-    a = np.where(ratio < 1.7)
-    ratio[a] = 1.7
+    ratio = np.where(ratio < 1.7, 1.7, ratio)
 
     DM = f1 * f2 / (ratio - f3) + f4
     hmF2 = 1490.0 / (M3000 + DM) - 176.0
@@ -2280,14 +2425,17 @@ def thickness_F2(NmF2, foF2, M3000, hmF2, F107):
 
     Parameters
     ----------
+    NmF2 : array-like
+        Peak density of F2 region [m-3].
     foF2 : array-like
         Critical frequency of F2 region [MHz].
     M3000 : array-like
         Propagation parameter for F2 region related to hmF2.
     hmF2 : array-like
         Height of the F2 layer [km].
-    F107 : array-like
-        F10.7 value [sfu].
+    F107 : int, float, or array-like
+        F10.7 value [sfu]. May be a scalar, a 1-D array of shape (N_T,), or an
+        N-D array whose first dimension matches N_T (shape (N_T, ...)).
 
     Returns
     -------
@@ -2308,6 +2456,18 @@ def thickness_F2(NmF2, foF2, M3000, hmF2, F107):
     Space Weather.
 
     """
+    NmF2 = np.asarray(NmF2, dtype=float)
+    foF2 = np.asarray(foF2, dtype=float)
+    M3000 = np.asarray(M3000, dtype=float)
+    hmF2 = np.asarray(hmF2, dtype=float)
+
+    n_ut = next((arr.shape[0] for arr in (foF2, NmF2, M3000, hmF2)
+                 if arr.ndim >= 1), 1)
+    F107_arr, extra_shape = ml._prepare_f107(F107, n_ut)
+    R12 = ml.F107_2_R12(F107_arr)
+    (NmF2, foF2, M3000, hmF2), R12, _ = _align_solar_inputs(
+        (NmF2, foF2, M3000, hmF2), R12, extra_shape)
+
     # In the actual NeQuick_2 code there is a typo, missing 0.01 which makes
     # the B 100 times smaller. It took me a long time to find this mistake,
     # while comparing with my results. The printed guide doesn't have this
@@ -2317,11 +2477,7 @@ def thickness_F2(NmF2, foF2, M3000, hmF2, F107):
     B_F2_bot = 3.85e-12 * NmF2 / dNdHmx
 
     # B_F2_top..................................................................
-    # set empty array
-    k = foF2 * 0.
-
     # shape parameter depends on solar activity:
-    R12 = ml.F107_2_R12(F107)
     k = (3.22 - 0.0538 * foF2 - 0.00664 * hmF2
          + (0.113 * hmF2 / B_F2_bot) + 0.00257 * R12)
 
@@ -2329,5 +2485,8 @@ def thickness_F2(NmF2, foF2, M3000, hmF2, F107):
     x = (k * B_F2_bot - 150.) / 100.
     # thickness
     B_F2_top = (100. * x + 150.) / (0.041163 * x**2 - 0.183981 * x + 1.424472)
+
+    if B_F2_bot.shape != B_F2_top.shape:
+        B_F2_bot = np.broadcast_to(B_F2_bot, B_F2_top.shape).copy()
 
     return B_F2_top, B_F2_bot
